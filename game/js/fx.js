@@ -1,0 +1,75 @@
+'use strict';
+/* Glow, smoke, fire, sparkles, forest motes and light beams. */
+(() => {
+  const T = THREE, { U, mat, RNG, TAU, clamp, lerp } = W;
+  const quad = new T.PlaneGeometry(2, 2), halos = [], smokes = [], fires = []; let hm, sm, fm, hDirty = true, sDirty = true;
+  W.addHalo = (x, y, z, r, c, id = 0, k = 1) => { const h = { x, y, z, r, c, id, k, off: false }; halos.push(h); hDirty = true; return h; };
+  W.haloDirty = () => { hDirty = true; }; W.smokeDirty = () => { sDirty = true; };
+  W.addSmoke = (x, y, z, s = 1, id = 0, steam = 0) => { smokes.push({ x, y, z, s, id, steam }); sDirty = true; };
+  W.addFire = (x, y, z, s, id) => { fires.push({ x, y, z, s, id }); };
+
+  const LS = 'uniform sampler2D uLampS; float lampS(float id){ return id>.5?texelFetch(uLampS,ivec2(int(id+.5),0),0).r:1.; }';
+  const LIT = 'uniform vec3 uSunCol,uAmbSky,uAmbGnd; uniform sampler2D uLampM;';
+
+  /* ---------- CPU particles ---------- */
+  const MAXP = 1500, ps = [], atlas = () => {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 256; const g = c.getContext('2d'); g.translate(64, 64);
+    const cell = (i, f) => { g.save(); g.translate((i % 4) * 128, (i >> 2) * 128); f(); g.restore(); };
+    const soft = (r, a) => { const q = g.createRadialGradient(0, 0, 0, 0, 0, r); q.addColorStop(0, `rgba(255,255,255,${a})`); q.addColorStop(.4, `rgba(255,255,255,${a * .5})`); q.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = q; g.fillRect(-64, -64, 128, 128); };
+    cell(0, () => soft(60, 1)); cell(1, () => { soft(34, 1); g.fillStyle = '#fff'; for (let k = 0; k < 4; k++) { g.save(); g.rotate(k * Math.PI / 2); g.beginPath(); g.moveTo(-3, 0); g.quadraticCurveTo(-1, -20, 0, -58); g.quadraticCurveTo(1, -20, 3, 0); g.fill(); g.restore(); } });
+    cell(2, () => { const q = RNG(3); for (let i = 0; i < 16; i++) { g.save(); g.translate((q() - .5) * 60, (q() - .5) * 60); soft(26, .5); g.restore(); } });
+    cell(3, () => { g.fillStyle = '#fff'; g.beginPath(); g.moveTo(0, 40); g.bezierCurveTo(-58, 0, -40, -44, 0, -16); g.bezierCurveTo(40, -44, 58, 0, 0, 40); g.fill(); });
+    cell(4, () => { g.fillStyle = '#fff'; g.beginPath(); g.ellipse(-14, 32, 16, 12, -.4, 0, TAU); g.fill(); g.fillRect(-2, -42, 6, 74); g.beginPath(); g.moveTo(1, -42); g.quadraticCurveTo(30, -30, 26, -2); g.quadraticCurveTo(22, -20, 1, -22); g.fill(); });
+    cell(5, () => { g.fillStyle = '#fff'; g.font = 'bold 84px Georgia,serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('z', 0, -4); });
+    cell(6, () => { g.fillStyle = '#fff'; g.font = 'bold 100px Georgia,serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('!', 0, 4); });
+    cell(7, () => { g.lineWidth = 7; g.strokeStyle = '#fff'; g.beginPath(); g.arc(0, 0, 46, 0, TAU); g.stroke(); });
+    const t = new T.CanvasTexture(c); t.flipY = false; t.generateMipmaps = true; t.minFilter = T.LinearMipmapLinearFilter; return t;
+  };
+  const pool = []; W.emit = o => { if (ps.length >= MAXP) return; const p = pool.pop() || {}; p.x = o.x; p.y = o.y; p.z = o.z; p.vx = o.vx || 0; p.vy = o.vy || 0; p.vz = o.vz || 0; p.t = 0; p.L = o.life || 1; p.s0 = o.s0 ?? .1; p.s1 = o.s1 ?? 0; p.c = o.c || [1, 1, 1]; p.a = o.a ?? 1; p.g = o.g || 0; p.d = o.drag || 0; p.cell = o.cell || 0; p.add = o.add ? 1 : 0; p.r = o.rot || 0; p.vr = o.vr || 0; p.w = o.wob || 0; ps.push(p); };
+  const R = Math.random, rr = (a, b) => a + (b - a) * R();
+  const GOLD = [2.6, 1.5, .5], RED = [2.6, .42, .2], TEAL = [.3, 1.9, 1.4], ROSE = [2.2, .5, .55], SNOW = [.92, .95, 1];
+  const BURST = {
+    pick: (x, y, z, n) => { for (let i = 0; i < n; i++) { const a = R() * TAU, v = rr(.4, 1.8); W.emit({ x, y: y + .2, z, vx: Math.sin(a) * v, vy: rr(1, 3.4), vz: Math.cos(a) * v, life: rr(.6, 1.4), s0: rr(.05, .14), c: i % 3 ? RED : GOLD, g: -2.6, drag: 1.2, cell: i % 2, add: 1, vr: rr(-3, 3) }); } },
+    snow: (x, y, z, n, k = 1) => { for (let i = 0; i < n; i++) { const a = R() * TAU, v = rr(.3, 1.6) * k; W.emit({ x, y, z, vx: Math.sin(a) * v, vy: rr(.4, 2) * k, vz: Math.cos(a) * v, life: rr(.5, 1.1), s0: rr(.08, .2) * k, s1: rr(.2, .5) * k, c: SNOW, a: .55, g: -3, drag: 2, cell: 2, vr: rr(-1, 1), rot: R() * 6 }); } },
+    heart: (x, y, z, n) => { for (let i = 0; i < n; i++) W.emit({ x: x + rr(-.4, .4), y: y + rr(0, .4), z: z + rr(-.4, .4), vy: rr(.5, 1.1), life: rr(1.2, 2), s0: rr(.1, .2), s1: .05, c: ROSE, cell: 3, add: 0, wob: 1 }); },
+    sparkle: (x, y, z, n, c = GOLD, r = .6) => { for (let i = 0; i < n; i++) W.emit({ x: x + rr(-r, r), y: y + rr(-r, r), z: z + rr(-r, r), vx: rr(-.4, .4), vy: rr(-.2, .9), vz: rr(-.4, .4), life: rr(.5, 1.6), s0: rr(.05, .16), c, cell: 1, add: 1, vr: rr(-3, 3), g: -.4 }); },
+    spore: (x, y, z, n, c = RED) => { for (let i = 0; i < n; i++) { const a = R() * TAU; W.emit({ x: x + Math.sin(a) * .3, y, z: z + Math.cos(a) * .3, vx: Math.sin(a) * rr(.2, 1), vy: rr(.3, 1.4), vz: Math.cos(a) * rr(.2, 1), life: rr(1.5, 3.5), s0: rr(.03, .1), c, drag: .8, add: 1, wob: 1 }); } },
+    ring: (x, y, z, n, c = GOLD, v = 6) => { for (let i = 0; i < n; i++) { const a = i / n * TAU; W.emit({ x, y, z, vx: Math.sin(a) * v, vy: rr(.1, .6), vz: Math.cos(a) * v, life: rr(.7, 1.3), s0: rr(.1, .24), c, drag: 1.6, cell: 1, add: 1 }); } },
+    note: (x, y, z) => W.emit({ x: x + rr(-.3, .3), y, z: z + rr(-.3, .3), vx: rr(-.2, .2), vy: rr(.5, .9), vz: rr(-.2, .2), life: rr(1.8, 2.6), s0: .17, s1: .11, c: [1, .84, .5], cell: 4, wob: 1, rot: rr(-.2, .2) }),
+    zzz: (x, y, z) => W.emit({ x, y, z, vx: .12, vy: .35, life: 2.4, s0: .09, s1: .2, c: [.8, .88, 1], a: .8, cell: 5, wob: .6 }),
+    bang: (x, y, z, c = [1, .8, .3]) => W.emit({ x, y, z, vy: .5, life: 1.1, s0: .3, s1: .26, c, cell: 6 }),
+    breath: (x, y, z, yaw) => W.emit({ x, y, z, vx: Math.sin(yaw) * .35, vy: .12, vz: Math.cos(yaw) * .35, life: 1.5, s0: .05, s1: .24, c: [.8, .86, .95], a: .16, cell: 2, rot: R() * 6 })
+  };
+  W.burst = (k, x, y, z, ...a) => BURST[k](x, y, z, ...a); W.FXC = { GOLD, RED, TEAL, ROSE, SNOW };
+  let pa, pb, beams = [], bm; W.beam = (x, y, z, r, h, c) => { const b = { x, y, z, r, h, c, a: 0, ta: 1, off: false }; beams.push(b); return b; }; W.dropBeam = b => { const i = beams.indexOf(b); if (i >= 0) beams.splice(i, 1); };
+
+  W.buildFx = scene => {
+    const bill = 'vec3 R=vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0]),Up=vec3(viewMatrix[0][1],viewMatrix[1][1],viewMatrix[2][1]);';
+    hm = W.instMesh(quad, mat({ vs: `attribute vec4 iA,iB; ${LS} varying vec2 q; varying vec3 c; void main(){ ${bill} q=position.xy; float s=lampS(iB.w),d=distance(iA.xyz,uCam); vec3 P=iA.xyz+(uCam-iA.xyz)/max(d,.1)*min(iA.w*.5,d*.4); float r=iA.w*(1.+d*.0035)*(s>.01?1.:0.); P+=(R*position.x+Up*position.y)*r; c=iB.rgb*s*mix(.3,1.,uNight)*exp(-d*.0016)*uFlick/(1.+d*.004); gl_Position=projectionMatrix*viewMatrix*vec4(P,1.); }`, fs: `varying vec2 q; varying vec3 c; void main(){ float l=dot(q,q); if(l>1.) discard; float d=1.-sqrt(l); gl_FragColor=vec4(c*(d*d*d*.55+exp(-l*42.)*.7),1.); }`, additive: true, premul: true }), 1400); hm.renderOrder = 70; scene.add(hm);
+    sm = W.instMesh(quad, mat({ vs: `attribute vec4 iA,iB; ${LS} ${LIT} varying vec2 q; varying vec4 c; varying float sd; void main(){ ${bill} float on=lampS(iB.y),k=iB.w,t=fract(uTime*mix(.075,.05,k)+iB.x),s=iA.w; sd=iB.z; float a=iB.x*39.+iB.z*7.; vec3 P=iA.xyz+vec3(sin(a+t*3.)*.25,mix(1.,.55,k)*t*8.,cos(a*1.3+t*2.)*.25)*s; P.xz+=uWind.xy*(uWind.z*6.*t*t+t*.5)*s; float r=(.22+t*1.7)*s; float cs=cos(a+t),sn=sin(a+t); vec2 z=mat2(cs,-sn,sn,cs)*position.xy; P+=(R*z.x+Up*z.y)*r; q=position.xy; float d=distance(P,uCam); vec3 l=uSunCol*.34+uAmbSky*.9+uAmbGnd*.3+texture(uLampM,iA.xz/WS+.5).rgb*.35*(1.-t); c=vec4(l*mix(.75,1.,k),on*(1.-t)*smoothstep(0.,.14,t)*mix(.34,.26,k)*smoothstep(700.,300.,d)*smoothstep(.5,3.,d)); gl_Position=on>.01?projectionMatrix*viewMatrix*vec4(P,1.):vec4(2.,2.,2.,1.); }`, fs: `varying vec2 q; varying vec4 c; varying float sd; void main(){ float l=dot(q,q); if(l>1.) discard; float n=texture(uNoi,q*.22+sd).b; gl_FragColor=vec4(c.rgb,c.a*(1.-l)*smoothstep(.2,.75,n+(1.-l)*.35)); }`, transparent: true }), 900); sm.renderOrder = 60; scene.add(sm);
+    fm = W.instMesh(quad, mat({ vs: `attribute vec4 iA,iB; ${LS} varying vec2 q; varying float sd,on; void main(){ on=lampS(iB.y); sd=iB.x; q=vec2(position.x,position.y*.5+.5); vec3 F=normalize(vec3(uCam.x-iA.x,0.,uCam.z-iA.z)),R=vec3(F.z,0.,-F.x); vec3 P=iA.xyz+R*(position.x*iA.w*.62+sin(sd*20.)*iA.w*.22)+vec3(0.,q.y*iA.w*(1.5+.5*sin(sd*31.))*(.35+.65*on),0.)+F*(.1+.12*cos(sd*17.)*iA.w); gl_Position=projectionMatrix*viewMatrix*vec4(P,1.); }`, fs: `varying vec2 q; varying float sd,on; void main(){ float y=q.y,t=uTime*1.1+sd*13.; float n=texture(uNoi,vec2(q.x*.22+sd,y*.24-t*.42)).b,m=texture(uNoi,vec2(q.x*.5-sd,y*.5-t*.8)).b; float x=q.x+(n-.5)*1.1*y; float w=(1.-y)*(.35+.65*smoothstep(0.,.25,y)+.0)*.85; float f=smoothstep(0.,.42,w-abs(x)*.9-(m-.35)*.65*y); f*=smoothstep(1.,.75,y)*on; vec3 c=mix(vec3(1.5,.16,.02),vec3(4.2,1.7,.35),smoothstep(.15,.7,f)); c=mix(c,vec3(5.,3.4,1.4),smoothstep(.65,1.,f*(1.1-y*.6))); gl_FragColor=vec4(c*f*.75,1.); }`, additive: true, premul: true, side: T.DoubleSide }), 200); fm.renderOrder = 65; scene.add(fm);
+    const at = atlas(), pv = `attribute vec4 iA,iB,iC; ${LIT} varying vec2 q; varying vec4 c; void main(){ ${bill} float cs=cos(iC.x),sn=sin(iC.x); vec2 z=mat2(cs,-sn,sn,cs)*position.xy*mix(1.,mix(.22,1.,smoothstep(1.5,13.,distance(iA.xyz,uCam))),iC.w); vec3 P=iA.xyz+(R*z.x+Up*z.y)*iA.w; q=(vec2(position.x,-position.y)*.5+.5+vec2(mod(iC.y,4.),floor(iC.y/4.)))/vec2(4.,2.); vec3 l=iC.z>.5?vec3(1.):uAmbSky*1.1+uSunCol*.4+texture(uLampM,iA.xz/WS+.5).rgb*.6+.12; c=vec4(iB.rgb*l,iB.a*smoothstep(.2,.9,distance(P,uCam))); gl_Position=projectionMatrix*viewMatrix*vec4(P,1.); }`, pf = 'uniform sampler2D tA; varying vec2 q; varying vec4 c; void main(){ vec4 t=texture(tA,q); gl_FragColor=vec4(c.rgb,c.a*t.a); }', un = { tA: { value: at } };
+    pa = W.instMesh(quad, mat({ vs: pv, fs: pf, uniforms: un, additive: true }), MAXP, 12); pb = W.instMesh(quad, mat({ vs: pv, fs: pf, uniforms: un, transparent: true }), MAXP, 12); pa.renderOrder = 82; pb.renderOrder = 80; scene.add(pa, pb);
+    bm = W.instMesh(new T.CylinderGeometry(1, 1, 1, 18, 1, true).translate(0, .5, 0), mat({ vs: `attribute vec4 iA,iB; varying vec3 vP,vN; varying vec4 c; varying float y; void main(){ y=position.y; vP=iA.xyz+position*vec3(iA.w,iB.w,iA.w); vN=normal; float d=distance(iA.xz,uCam.xz); c=vec4(iB.rgb,smoothstep(1.,7.,d)); gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`, fs: `varying vec3 vP,vN; varying vec4 c; varying float y; void main(){ vec3 V=normalize(uCam-vP); float f=abs(dot(normalize(vN.xz),normalize(V.xz))); float n=texture(uNoi,vec2(atan(vN.x,vN.z)*.32,y*.25-uTime*.05)).b; gl_FragColor=vec4(c.rgb*f*f*pow(1.-y,1.8)*(.4+1.2*n)*c.a,1.); }`, additive: true, premul: true, side: T.DoubleSide }), 80); bm.renderOrder = 72; scene.add(bm);
+    /* motes that drift between the trees at night */
+    const N = 620, f = new Float32Array(N * 4), q = RNG(9); for (let i = 0; i < f.length; i++) f[i] = q(); const G = new T.BufferGeometry(); G.setAttribute('position', new T.BufferAttribute(new Float32Array(N * 3), 3)); G.setAttribute('aS', new T.BufferAttribute(f, 4));
+    const mo = new T.Points(G, mat({ vs: `attribute vec4 aS; uniform sampler2D uBio; uniform vec4 uGl; varying vec3 c; void main(){ float b=64.; vec2 w=aS.xz*b+vec2(sin(uTime*.13+aS.w*40.),cos(uTime*.11+aS.y*40.))*3.; w=mod(w-uCam.xz+b*.5,b)+uCam.xz-b*.5; float g=heightBi(w),de=texture(uBio,w/WS+.5).r; vec3 P=vec3(w.x,g+.35+aS.y*aS.y*5.+sin(uTime*.5+aS.w*30.)*.4,w.y); vec4 v=viewMatrix*vec4(P,1.); float d=-v.z; float tw=pow(.5+.5*sin(uTime*(.5+aS.w)+aS.x*90.),3.); c=mix(vec3(1.6,.75,.2),aS.w>.72?vec3(1.7,.25,.12):vec3(.35,1.2,.7),step(.45,aS.w))*tw*smoothstep(.15,.5,de)*uNight*smoothstep(b*.5,b*.3,d)*step(uGl.w,.5)*1.3; gl_Position=projectionMatrix*v; gl_PointSize=clamp(90./max(d,.1),1.5,16.)*(.6+aS.x*.6); }`, fs: 'varying vec3 c; void main(){ vec2 p=gl_PointCoord*2.-1.; float a=max(0.,1.-dot(p,p)); gl_FragColor=vec4(c*a*a,1.); }', uniforms: { uGl: { value: W.snowGlob } }, additive: true, premul: true })); mo.frustumCulled = false; mo.renderOrder = 75; scene.add(mo); W.motes = mo;
+  };
+
+  let cr = 0;
+  W.updateFx = (dt, cam) => {
+    if (hDirty) { hDirty = false; let n = 0; const d = hm.data; const G2 = (W.globeR || 1e9) ** 2; for (const h of halos) { if (h.off || n >= hm.max || h.x * h.x + h.z * h.z > G2) continue; const k = n++ * 8; d[k] = h.x; d[k + 1] = h.y; d[k + 2] = h.z; d[k + 3] = h.r; d[k + 4] = h.c[0] * h.k; d[k + 5] = h.c[1] * h.k; d[k + 6] = h.c[2] * h.k; d[k + 7] = h.id; } hm.commit(n); }
+    if (sDirty) { sDirty = false; let n = 0; const d = sm.data, q = RNG(4); const G2 = (W.globeR || 1e9) ** 2; for (const s of smokes) for (let i = 0; i < 12 && n < sm.max && s.x * s.x + s.z * s.z < G2; i++) { const k = n++ * 8; d[k] = s.x; d[k + 1] = s.y; d[k + 2] = s.z; d[k + 3] = s.s; d[k + 4] = i / 12 + q() * .05; d[k + 5] = s.id; d[k + 6] = q(); d[k + 7] = s.steam; } sm.commit(n);
+      n = 0; for (const f of fires) for (let i = 0; i < 6; i++) { const k = n++ * 8, D = fm.data; D[k] = f.x; D[k + 1] = f.y; D[k + 2] = f.z; D[k + 3] = f.s * q.range(.7, 1.1); D[k + 4] = q(); D[k + 5] = f.id; } fm.commit(n); }
+    /* embers */
+    cr += dt; if (cr > .09) { cr = 0; for (const f of fires) if (f.s > .7 && W.lampState[f.id] > .3 && Math.abs(f.x - cam.position.x) + Math.abs(f.z - cam.position.z) < 90) W.emit({ x: f.x + rr(-.3, .3), y: f.y + .7, z: f.z + rr(-.3, .3), vx: rr(-.3, .3), vy: rr(1.2, 2.8), vz: rr(-.3, .3), life: rr(1, 2.4), s0: rr(.02, .05), s1: .01, c: [4, 1.3, .3], add: 1, wob: 1.4 }); }
+    let na = 0, nb = 0;
+    for (let i = ps.length - 1; i >= 0; i--) {
+      const p = ps[i]; p.t += dt; if (p.t >= p.L) { pool.push(p); ps[i] = ps[ps.length - 1]; ps.pop(); continue; }
+      const k = Math.exp(-p.d * dt); p.vx *= k; p.vy = p.vy * k + p.g * dt; p.vz *= k; p.x += (p.vx + (p.w ? Math.sin(p.t * 3 + p.L * 9) * .3 * p.w : 0)) * dt; p.y += p.vy * dt; p.z += (p.vz + (p.w ? Math.cos(p.t * 2.3 + p.L * 7) * .3 * p.w : 0)) * dt; p.r += p.vr * dt;
+      const f = p.t / p.L, m = p.add ? pa : pb, o = (p.add ? na++ : nb++) * 12, D = m.data; D[o] = p.x; D[o + 1] = p.y; D[o + 2] = p.z; D[o + 3] = lerp(p.s0, p.s1, f); D[o + 4] = p.c[0]; D[o + 5] = p.c[1]; D[o + 6] = p.c[2]; D[o + 7] = p.a * Math.min(1, f * 10) * (p.add ? 1 - f : 1 - f * f); D[o + 8] = p.r; D[o + 9] = p.cell; D[o + 10] = p.add || p.cell > 2 ? 1 : 0; D[o + 11] = p.add && !p.cell ? 1 : 0;
+    }
+    pa.commit(na); pb.commit(nb);
+    let n = 0; for (const b of beams) { const P = W.player && !W.player.away ? W.player : W.cam.position; b.a = W.damp(b.a, b.off ? 0 : b.ta * W.clamp((W.hyp(P.x - b.x, P.z - b.z) - 2.2) / 9), 3, dt); if (b.a < .01 || n >= bm.max) continue; const k = n++ * 8, D = bm.data; D[k] = b.x; D[k + 1] = b.y; D[k + 2] = b.z; D[k + 3] = b.r; D[k + 4] = b.c[0] * b.a; D[k + 5] = b.c[1] * b.a; D[k + 6] = b.c[2] * b.a; D[k + 7] = b.h; } bm.commit(n);
+  };
+})();
